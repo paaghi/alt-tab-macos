@@ -1,0 +1,59 @@
+name: Build AltTab for Apple Silicon
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 50
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          if [[ -d /Applications/Xcode_27.1.app/Contents/Developer ]]; then
+            sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          fi
+          xcodebuild -version
+          uname -m
+
+      - name: Compile Release (arm64, ad-hoc signed)
+        shell: bash
+        run: |
+          release=$(git log -1 --format=%s --grep='^chore(release): ')
+          version=$(echo "$release" | sed -E 's/^chore\(release\): ([^ ]+).*/\1/')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            version=11.12.0
+          fi
+          xcodebuild -project alt-tab-macos.xcodeproj \
+            -scheme Release -configuration Release \
+            -derivedDataPath DerivedData \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            CURRENT_PROJECT_VERSION="$version" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            OTHER_CODE_SIGN_FLAGS=--timestamp=none \
+            APPCENTER_SECRET= \
+            build
+
+      - name: Verify and package application
+        shell: bash
+        run: |
+          app=DerivedData/Build/Products/Release/AltTab.app
+          test -d "$app"
+          lipo -archs "$app/Contents/MacOS/AltTab"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$PWD/AltTab-arm64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AltTab-Apple-Silicon
+          path: AltTab-arm64.zip
+          if-no-files-found: error
+          retention-days: 14
