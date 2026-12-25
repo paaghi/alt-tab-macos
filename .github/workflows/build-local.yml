@@ -1,4 +1,4 @@
-name: Build AltTab for Apple Silicon
+name: Build AltTab for Apple Silicon (personal GPL build)
 
 on:
   workflow_dispatch:
@@ -23,6 +23,65 @@ jobs:
           fi
           xcodebuild -version
           uname -m
+
+      - name: Apply local GPL source changes and disable remote updating
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import plistlib
+
+          # Modified on 2026-12-25 for a personal GPL-3.0 build.
+          # No external patch, installer, remote license or updater key is used.
+          def body(source, signature, replacement):
+              if source.count(signature) != 1:
+                  raise SystemExit(f'Unexpected source: {signature}')
+              start = source.index(signature) + len(signature)
+              opening = source.index('{', start)
+              depth = 1
+              pos = opening + 1
+              while depth and pos < len(source):
+                  depth += (source[pos] == '{') - (source[pos] == '}')
+                  pos += 1
+              if depth:
+                  raise SystemExit(f'Unbalanced body: {signature}')
+              return source[:opening] + '{ ' + replacement + ' }' + source[pos:]
+
+          path = Path('src/pro/license/LicenseManager.swift')
+          source = path.read_text()
+          old = 'private(set) var state: LicenseState = .trialNotStarted'
+          if source.count(old) != 1:
+              raise SystemExit('Unexpected initial license state')
+          source = source.replace(old, 'private(set) var state: LicenseState = .pro')
+          for signature, replacement in [
+              ('var isProAvailable: Bool', 'true'),
+              ('var isProLocked: Bool', 'false'),
+              ('func computeState() -> LicenseState', '.pro'),
+              ('func computeTrialState() -> LicenseState', '.pro'),
+              ('func startTrialIfNeeded()', ''),
+              ('func scheduleAsyncRevalidationIfNeeded()', ''),
+              ('func revalidateWithServer()', ''),
+              ('func activate(_ licenseKey: String, completion: @escaping (Result<Void, Error>) -> Void)', 'completion(.failure(LicenseAPIError.invalidKey))'),
+              ('func deactivate(completion: @escaping (Result<Void, Error>) -> Void)', 'completion(.failure(LicenseAPIError.invalidKey))'),
+              ('func deactivateInstance(licenseKey: String, instanceId: String, completion: @escaping (Result<Void, Error>) -> Void)', 'completion(.failure(LicenseAPIError.invalidKey))'),
+          ]:
+              source = body(source, signature, replacement)
+          path.write_text('// Personal GPL-3.0 modification, 2026-12-25; not an official Pro binary.\n' + source)
+
+          path = Path('src/vendors/SparkleDelegate.swift')
+          source = body(path.read_text(), 'func feedURLString(for updater: SPUUpdater) -> String?', 'nil')
+          path.write_text('// Personal GPL-3.0 modification, 2026-12-25; updates are manual.\n' + source)
+          path = Path('Info.plist')
+          settings = plistlib.loads(path.read_bytes())
+          settings.pop('SUFeedURL', None)
+          settings['SUEnableAutomaticChecks'] = False
+          settings['SUAllowsAutomaticUpdates'] = False
+          path.write_bytes(plistlib.dumps(settings, sort_keys=False))
+          PY
+          git diff --check
+          git diff --stat
+          git diff -- src/pro/license/LicenseManager.swift src/vendors/SparkleDelegate.swift Info.plist > Source-changes.patch
+          git rev-parse HEAD > Source-commit.txt
 
       - name: Compile Release (arm64, ad-hoc signed)
         shell: bash
@@ -50,10 +109,15 @@ jobs:
           lipo -archs "$app/Contents/MacOS/AltTab"
           codesign --verify --deep --strict --verbose=2 "$app"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$PWD/AltTab-arm64.zip"
-
+          shasum -a 256 AltTab-arm64.zip > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: AltTab-Apple-Silicon
-          path: AltTab-arm64.zip
+          name: AltTab-Personal-GPL-Apple-Silicon
+          path: |
+            AltTab-arm64.zip
+            SHA256SUMS.txt
+            Source-changes.patch
+            Source-commit.txt
+            LICENCE.md
           if-no-files-found: error
           retention-days: 14
